@@ -17,10 +17,15 @@
 # ##### END GPL LICENSE BLOCK #####
 
 # Copyright (C) 2013-2014: SCS Software
+# Copyright (C) 2026: Michaleczeq
 
 from ..utils import name as _name_utils
-from ..utils.printout import lprint
+from ..utils import convert as _convert_utils
+from ..utils.printout import (lprint, print_section)
+from ..internals.structure import SectionData as _SectionData
 from ..internals.containers import pix as _pix_container
+from ..internals.containers.parsers import sii as _sii_parser
+from ..internals.containers.parsers.mat_convert import (AttributeConverter, map_to_material)
 
 
 def _get_header(pit_container):
@@ -258,6 +263,244 @@ def _get_look(section):
                        (mat_alias,))
 
             look_mat_settings[mat_alias] = (mat_effect, mat_flags, attributes, textures, sec)
+
+        elif sec.type == "AutoMat":
+            mat_alias = mat_effect = None
+            mat_flags = 0   # Not used - set to 0
+            attributes = {}
+            textures = {}
+
+            # Extra treatment for AutoMat materials
+            mat_index = mat_content = mat_umat_path = mat_umat_path_sec = None
+
+            attribute_sections = {}
+            texture_sections = []
+
+            # TBA in future
+            # inputs = {}
+            # samplers = {}
+
+            converter = AttributeConverter()
+
+            for sec_prop in sec.props:
+                if sec_prop[0] in ("", "#"):
+                    pass
+                elif sec_prop[0] == "Alias":
+                    mat_alias = sec_prop[1]
+                elif sec_prop[0] == "Index":
+                    mat_index = sec_prop[1]
+                elif sec_prop[0] == "Content":
+                    mat_content = sec_prop[1]
+                else:
+                    lprint('\nW Unknown property in "Look/AutoMat" data: "%s"!', sec_prop[0])
+
+            # DEBUG
+            # lprint('D AutoMat CONTENT:\n%r', (mat_content,))
+
+            # Check if Content is present
+            if mat_content is None:
+                lprint('E AutoMat material %r has no Content!', (mat_alias,))
+                continue
+
+            sii_units = _sii_parser.parse_string(mat_content)
+
+            # Check if SII units were parsed successfully
+            if sii_units is None:
+                lprint('E Unable to parse Content of AutoMat material %r!', (mat_alias,))
+                continue
+
+            # XMAT to Format mapping for Material attributes
+            input_format_map = {
+                "xmat_input_f": "FLOAT",
+                "xmat_input_f2": "FLOAT2",
+                "xmat_input_f3": "FLOAT3",
+                "xmat_input_f4": "FLOAT4",
+                "xmat_input_int": "INT",
+                "xmat_input_int2": "INT2",
+                "xmat_input_str": "STRING",
+            }
+
+            numeric_input_types = {
+                "xmat_input_f",
+                "xmat_input_f2",
+                "xmat_input_f3",
+                "xmat_input_f4",
+                "xmat_input_int",
+                "xmat_input_int2",
+            }
+
+            vector_input_types = {
+                "xmat_input_f2",
+                "xmat_input_f3",
+                "xmat_input_f4",
+                "xmat_input_int2",
+            }
+
+            target_format_map = {
+                1: "FLOAT",
+                2: "FLOAT2",
+                3: "FLOAT3",
+                4: "FLOAT4",
+            }
+
+            # Process SII units and extract relevant data
+            for unit in sii_units:
+                # TODO: Do some validation for all xmats to check if attributes are correct
+                # Generated on export
+                if unit.type == "xmat_auto_header":
+                    mat_effect = unit.get_prop("effect")
+                    mat_umat_path = unit.get_prop("ref_umat_ufs_path")
+                    mat_umat_path_sec = unit.get_prop("ref_umat_ufs_path_secondary")
+
+                    lprint("D xmat_auto data:\n\t- EFFECT: %r\n\t- UMAT_PATH_1: %r\n\t- UMAT_PATH_2: %r", (mat_effect, mat_umat_path, mat_umat_path_sec))
+
+                # Created manually (.umat) - used in "ref_umat_ufs_path"
+                elif unit.type == "xmat_user_header":
+                    mat_effect = unit.get_prop("effect")
+
+                    lprint("D xmat_user data:\n\t- EFFECT: %r", (mat_effect,))
+
+                # Old "Attribute" property
+                elif unit.type.startswith("xmat_input_"):
+                    input_name = unit.get_prop("name")
+                    input_value = unit.get_prop("value")
+                    input_locked = unit.get_prop("is_locked")
+
+                    input_format = input_format_map[unit.type]
+
+                    if unit.type in vector_input_types:
+                        input_value = tuple(_convert_utils.string_to_number(value) for value in input_value)
+                        input_value_count = len(input_value)
+                    elif unit.type in numeric_input_types:
+                        input_value = _convert_utils.string_to_number(input_value)
+                        input_value_count = 1
+                    else:
+                        input_value_count = 1
+
+                    is_locked = input_locked in (True, "true", "True")
+
+                    converted = converter.effect_to_material(input_name, input_value)
+
+                    if not isinstance(converted, list):
+                        converted = [converted]
+
+                    # Convert input values to old format and store them in converted_inputs
+                    conversions = map_to_material.get(input_name)
+                    for conversion_index, converted_item in enumerate(converted):
+                        converted_name, converted_value = converted_item
+
+                        if isinstance(converted_value, tuple):
+                            converted_values = converted_value
+                        else:
+                            converted_values = (converted_value,)
+
+                        # Set Attribute/Format based on name or value length if name is different (e.g. connected attributes)
+                        if converted_name == input_name:
+                            converted_format = input_format
+                        else:
+                            conversion = None
+
+                            if conversions is not None:
+                                if conversion_index < len(conversions):
+                                    conversion = conversions[conversion_index]
+                                elif len(conversions) == 1:
+                                    conversion = conversions[0]
+
+                            if (conversion is not None and input_value_count == conversion.value_count):
+                                converted_format = input_format
+                            elif conversion is not None:
+                                converted_format = target_format_map.get(conversion.value_count, "FLOAT")
+                            else:
+                                converted_format = target_format_map.get(len(converted_values), "FLOAT")
+
+                        attributes[converted_name] = (converted_format, converted_values)
+                        attribute_section = attribute_sections.get(converted_name)
+
+                        # Build SectionData for converted attributes
+                        if attribute_section is None:
+                            attribute_section = _SectionData("Attribute")
+                            attribute_section.props.append(["Format", converted_format])
+                            attribute_section.props.append(["Tag", converted_name])
+                            attribute_section.props.append(["Value", converted_values])
+                            attribute_sections[converted_name] = (attribute_section)
+
+                        else:
+                            for prop_index, prop in enumerate(attribute_section.props):
+                                if prop[0] == "Format":
+                                    attribute_section.props[prop_index] = ["Format", converted_format]
+                                elif prop[0] == "Value":
+                                    attribute_section.props[prop_index] = ["Value", converted_values]
+
+                        if is_locked:
+                            has_lock = any(prop[0] == "Lock" for prop in attribute_section.props)
+
+                            if not has_lock:
+                                attribute_section.props.append(["Lock", "True"])
+
+                # Old "Texture" property
+                elif unit.type == "xmat_sampler":
+                    sampler_name = unit.get_prop("name")
+                    sampler_value = unit.get_prop("value")
+                    sampler_locked = unit.get_prop("is_locked")
+
+                    if sampler_value.endswith(".tobj"):
+                        sampler_value = sampler_value[:-5]
+
+                    is_locked = sampler_locked in (True, "true", "True")
+
+                    textures[sampler_name] = sampler_value
+
+                    texture_section = _SectionData("Texture")
+                    texture_section.props.append(["Tag", "texture[%d]:%s" % (len(texture_sections), sampler_name)])
+                    texture_section.props.append(["Value", sampler_value])
+
+                    if is_locked:
+                        texture_section.props.append(["Lock", "True"])
+
+                    texture_sections.append(texture_section)
+
+                else:
+                    lprint('\nW Unknown property in "Look/AutoMat/Content" data: "%s"!', unit.type)
+
+            sec.type = "Material"
+            sec.props = [
+                ["Alias", mat_alias],
+                ["Index", mat_index],
+                ["Effect", mat_effect],
+                ["Flags", mat_flags],
+                ["RefUmatPath", mat_umat_path],
+                ["RefUmatPathSecondary", mat_umat_path_sec],
+                ["AttributeCount", len(attributes)],
+                ["TextureCount", len(textures)]
+                
+            ]
+
+            sec.sections = (list(attribute_sections.values()) + texture_sections)
+
+            lprint("D AutoMat final EFFECT: %r", (mat_effect,))
+            look_mat_settings[mat_alias] = (mat_effect, mat_flags, attributes, textures, sec)
+
+
+    print("\n========== LOOK MATERIAL SETTINGS ==========")
+    print("Look:", look_name)
+
+    for material_alias, material_data in look_mat_settings.items():
+        material_effect = material_data[0]
+        material_flags = material_data[1]
+        material_attributes = material_data[2]
+        material_textures = material_data[3]
+        material_section = material_data[4]
+
+        print("\nMaterial alias:", material_alias)
+        print("Effect:", repr(material_effect))
+        print("Flags:", repr(material_flags))
+        print("Attributes:", repr(material_attributes))
+        print("Textures:", repr(material_textures))
+        print("Section structure:")
+
+        print_section(material_section, "    ")
+
+    print("============================================\n")
 
     return look_name, look_mat_settings
 

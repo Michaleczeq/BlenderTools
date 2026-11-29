@@ -272,7 +272,8 @@ class AttributeConverter:
                             val[idx] = v
 
                 # save updated value in temp_values if not fully filled
-                if None in val or 0.0 in val:
+                # if None in val or 0.0 in val:
+                if None in val:
                     self.temp_values[attr] = tuple(val)
                 else:
                     self.temp_values.pop(attr, None)

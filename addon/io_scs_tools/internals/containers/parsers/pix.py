@@ -29,7 +29,7 @@ from io_scs_tools.utils.convert import hex_string_to_float
 _PROP_REGEX = re.compile(r'[:\(\r\n]+')
 _PROP_ARRAY_REGEX = re.compile(r'[, ]+')
 _DATA_REGEX = re.compile(r'[()]+')
-_SPACE_REGEX = re.compile(' +')
+_SPACE_REGEX = re.compile(r' +')
 _SPACE_SINGLE_REGEX = re.compile(r'[ ]+')
 _DATA_VS_PROP_REGEX = re.compile(r'[ :\(]+')
 
@@ -196,7 +196,7 @@ def _get_data(file, line):
 
             # CLOSING BRACKET
             data_type, line = next_line(file)
-            # line_split = re.split(' +', line.strip())
+            # line_split = re.split(r' +', line.strip())
             # print('%s  =-> "%s"' % (data_type, line_split))
     else:
         data_index = int(data_split[0].strip())
@@ -266,11 +266,48 @@ def _read_section(file, section_ids):
             break
         # print('%s  =-> "%s"' % (type, line))
         if data_type == 'Prop':
-            # print(' -++- line: %s' % line)
-            prop = _get_prop(line)
-            # print('prop: %s' % prop)
-            if prop is not None:
-                props.append(prop)
+            if '"""' in line:
+                prop_name, prop_value = line.split(':', 1)
+                prop_name = prop_name.strip()
+
+                # Remove the leading triple quotes
+                content_start = prop_value.find('"""') + 3
+                prop_value = prop_value[content_start:]
+
+                # Check if multiline content ends on the same line
+                content_end = prop_value.find('"""')
+                if content_end == -1:
+                    content_lines = [prop_value]
+
+                    # Read subsequent lines until the closing triple quotes are found
+                    while True:
+                        raw_line = file.readline()
+
+                        if not raw_line:
+                            lprint('E Unexpected end of file while reading multiline property "%s".', (prop_name,))
+                            break
+
+                        raw_line = raw_line.rstrip("\r\n")
+                        content_end = raw_line.find('"""')
+                        if content_end != -1:
+                            content_lines.append(raw_line[:content_end])
+                            break
+
+                        content_lines.append(raw_line)
+
+                    prop_value = "\n".join(content_lines)
+                else:
+                    prop_value = prop_value[:content_end]
+
+                props.append((prop_name, prop_value))
+
+            else:
+                # print(' -++- line: %s' % line)
+                prop = _get_prop(line)
+                # print('prop: %s' % prop)
+                if prop is not None:
+                    props.append(prop)
+
         elif data_type == 'data':
             # print('line: "%s"' % line)
             dat_index, dat = _get_data(file, line)
