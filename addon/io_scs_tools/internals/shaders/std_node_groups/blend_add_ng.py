@@ -117,6 +117,7 @@ def __create_node_group__():
 
     # pass 1
     blend_add_g.links.new(emission_shader_n.inputs['Color'], shader_to_rgb_n.outputs['Color'])
+    blend_add_g.links.new(emission_shader_n.inputs['Strength'], shader_to_rgb_n.outputs['Alpha'])
 
     # pass 2
     blend_add_g.links.new(add_shader_n.inputs[0], emission_shader_n.outputs['Emission'])
